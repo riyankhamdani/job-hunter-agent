@@ -105,6 +105,8 @@ DISQUALIFIED_KEYWORDS_SPONSOR = [
     "us citizens only",
 ]
 
+EMAIL_REGEX = re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
+
 CANDIDATE_PROFILE = """
 CANDIDATE: Muchamat Riyan Khamdani
 EDUCATION: Bachelor of Applied Science in Internet Engineering Technology, Universitas Gadjah Mada (UGM)
@@ -171,6 +173,71 @@ def extract_visible_text(raw_html: str) -> str:
     return re.sub(r"\s+", " ", html.unescape(no_tags)).strip()
 
 
+def extract_company_name(title: str, url: str) -> str:
+    """Mengambil nama perusahaan dari judul lowongan atau slug URL ATS."""
+    if " at " in title:
+        return title.split(" at ")[-1].split("-")[0].split("|")[0].strip()
+    if " - " in title:
+        parts = [p.strip() for p in title.split(" - ") if p.strip()]
+        if len(parts) >= 2:
+            return parts[-1]
+    parsed = urlparse(url)
+    path_parts = [p for p in parsed.path.split("/") if p]
+    if path_parts:
+        return path_parts[0].replace("-", " ").title()
+    return "Hiring Team"
+
+
+def find_recruiter_email(company: str, snippet: str) -> str:
+    """Mencari alamat email rekruter/HRD dari halaman lowongan atau via Tavily."""
+    ignored_prefixes = (
+        "noreply",
+        "no-reply",
+        "donotreply",
+        "privacy",
+        "legal",
+        "support",
+        "example",
+    )
+
+    # 1. Cek langsung dari teks halaman ATS
+    for match in EMAIL_REGEX.findall(snippet):
+        low = match.lower()
+        if not any(low.startswith(p) for p in ignored_prefixes) and not low.endswith(
+            (".png", ".jpg", ".svg")
+        ):
+            return match
+
+    # 2. Cari lewat Tavily jika belum ditemukan di halaman lowongan
+    if not TAVILY_API_KEY or not company or company == "Hiring Team":
+        return ""
+
+    try:
+        res = requests.post(
+            "https://api.tavily.com/search",
+            json={
+                "api_key": TAVILY_API_KEY,
+                "query": f'"{company}" ("recruiter" OR "talent acquisition" OR "careers@" OR "jobs@" OR "hr@") email',
+                "search_depth": "basic",
+                "max_results": 3,
+            },
+            timeout=(5, 12),
+        )
+        if res.status_code == 200:
+            for item in res.json().get("results", []):
+                blob = f"{item.get('title', '')} {item.get('content', '')}"
+                for match in EMAIL_REGEX.findall(blob):
+                    low = match.lower()
+                    if not any(
+                        low.startswith(p) for p in ignored_prefixes
+                    ) and not low.endswith((".png", ".jpg", ".svg")):
+                        return match
+    except Exception as e:
+        print(f"⚠️ Gagal mencari email HRD {company}: {e}")
+
+    return ""
+
+
 def fetch_and_validate_job(url: str) -> tuple[bool, str]:
     """Memeriksa apakah lowongan aktif dengan batas waktu total maksimal 12 detik."""
     try:
@@ -211,7 +278,7 @@ def fetch_and_validate_job(url: str) -> tuple[bool, str]:
                 if chunk:
                     chunks.append(chunk)
                     total_bytes += len(chunk)
-                    if total_bytes >= 300_000:  # Batasi maksimal 300 KB pertama
+                    if total_bytes >= 300_000:
                         break
 
             raw_html = "".join(chunks)
@@ -260,7 +327,7 @@ def search_tavily(query: str, domains: list[str], seen_hashes: set) -> list[dict
         print("⚠️ Warning: TAVILY_API_KEY tidak ditemukan.")
         return []
 
-    url = "https" + "://api.tavily.com/search"
+    url = "https://api.tavily.com/search"
     payload = {
         "api_key": TAVILY_API_KEY,
         "query": query,
@@ -290,7 +357,6 @@ def search_tavily(query: str, domains: list[str], seen_hashes: set) -> list[dict
             job_title = r.get("title", "Job Posting")
             job_hash = generate_job_hash(job_title, clean_url)
 
-            # Cek duplikat SEBELUM melakukan HTTP GET ke portal ATS
             if job_hash in seen_hashes or clean_url in seen_hashes:
                 continue
 
@@ -298,8 +364,12 @@ def search_tavily(query: str, domains: list[str], seen_hashes: set) -> list[dict
             is_active, page_text = fetch_and_validate_job(link)
             if is_active:
                 full_context = page_text if len(page_text) > 200 else r.get("content", "")
+                company_name = extract_company_name(job_title, link)
+                recruiter_email = find_recruiter_email(company_name, full_context)
                 valid_jobs.append({
                     "title": job_title,
+                    "company": company_name,
+                    "recruiter_email": recruiter_email,
                     "url": link,
                     "clean_url": clean_url,
                     "hash": job_hash,
@@ -378,7 +448,9 @@ def format_jobs_raw_fallback(job_data: dict) -> str:
     lines.append("🌐 <b>LOWONGAN REMOTE GLOBAL (TAP-TO-APPLY)</b>")
     if job_data.get("REMOTE_GLOBAL"):
         for j in job_data["REMOTE_GLOBAL"]:
+            email_str = f"<code>{html.escape(j['recruiter_email'])}</code>" if j.get("recruiter_email") else "Tidak ditemukan"
             lines.append(f"🔥 <b>{html.escape(j['title'])}</b>")
+            lines.append(f"📧 HR/Recruiter: {email_str}")
             lines.append(f"🔗 Apply: {html.escape(j['url'])}\n")
     else:
         lines.append("Belum ada lowongan dengan match tinggi hari ini.\n")
@@ -386,7 +458,9 @@ def format_jobs_raw_fallback(job_data: dict) -> str:
     lines.append("✈️ <b>LOWONGAN VISA SPONSOR / RELOKASI GLOBAL</b>")
     if job_data.get("VISA_SPONSOR"):
         for j in job_data["VISA_SPONSOR"]:
+            email_str = f"<code>{html.escape(j['recruiter_email'])}</code>" if j.get("recruiter_email") else "Tidak ditemukan"
             lines.append(f"🔥 <b>{html.escape(j['title'])}</b>")
+            lines.append(f"📧 HR/Recruiter: {email_str}")
             lines.append(f"🔗 Apply: {html.escape(j['url'])}\n")
     else:
         lines.append("Belum ada lowongan dengan match tinggi hari ini.\n")
@@ -406,12 +480,18 @@ def summarize_with_gemini(job_data: dict, retries: int = 2) -> str | None:
     print("🤖 AI formatting direct job apply links with Gemini...")
     client = genai.Client(
         api_key=GEMINI_API_KEY,
-        http_options=types.HttpOptions(timeout=30000),  # Batas waktu 30 detik (ms)
+        http_options=types.HttpOptions(timeout=30000),
     )
 
     clean_input = {
         cat: [
-            {"title": j["title"], "snippet": j["snippet"], "url": j["url"]}
+            {
+                "title": j["title"],
+                "company": j["company"],
+                "recruiter_email": j["recruiter_email"],
+                "snippet": j["snippet"],
+                "url": j["url"],
+            }
             for j in job_data[cat]
         ]
         for cat in ["REMOTE_GLOBAL", "VISA_SPONSOR"]
@@ -437,10 +517,11 @@ STRICT INSTRUCTIONS:
 3. FOR EACH VALID ROLE:
   - Header: 🔥 <b>[Match Score]% MATCH — [Judul Posisi - Perusahaan]</b>
   - 📍 Lokasi & 💰 Estimasi Gaji wajar.
-  - 📋 <i>Jawaban form ("Why Us?"):</i>
-     Generate a 2-SENTENCE punchy, high-impact answer in English linking Riyan's tier-1 banking OpenShift/K8s resilience (99.9% uptime) and Terraform/Ansible DRC automation to the target company's mission.
-     ENCLOSE THIS 2-SENTENCE ANSWER STRICTLY INSIDE <code>...</code> TAGS so Riyan can tap to copy it in 1 second on Telegram mobile.
-- 🔗 Apply: EXACT URL FROM DATA (Do not truncate or alter).
+  - 📧 HR/Recruiter Email: If `recruiter_email` is present in data, output `<code>[recruiter_email]</code>` so Riyan can 1-tap copy it. If empty, write `Tidak tersedia publik (apply via portal ATS)`.
+  - 📋 <i>Draf Email / Jawaban Form ("Why Us?"):</i>
+     Generate a 2-3 SENTENCE punchy, high-impact pitch in English linking Riyan's tier-1 banking OpenShift/K8s resilience (99.9% uptime) and Terraform/Ansible DRC automation (60% faster provisioning) to the target company's mission.
+     ENCLOSE THIS PITCH STRICTLY INSIDE <code>...</code> TAGS so Riyan can tap to copy it in 1 second on Telegram mobile.
+  - 🔗 Apply: EXACT URL FROM DATA (Do not truncate or alter).
 4. If a section has no qualifying jobs, write: "Belum ada lowongan dengan match tinggi hari ini."
 5. OUTPUT FORMAT MUST USE VALID TELEGRAM HTML ONLY (<b>, <i>, <code>). DO NOT USE MARKDOWN (** or ```). Escape any < or > inside normal text.
 
@@ -451,21 +532,23 @@ OUTPUT FORMAT TEMPLATE:
 🌐 <b>LOWONGAN REMOTE GLOBAL (TAP-TO-APPLY)</b>
 - 🔥 <b>[Match Score]% MATCH — [Judul Posisi - Perusahaan]</b>
   📍 [Lokasi] | 💰 Est. Gaji: [Rentang Gaji]
-  📋 <i>Jawaban form ("Why Us?"):</i>
-  <code>[2-sentence high-impact pitch]</code>
+  📧 HR/Recruiter: [<code>email</code> atau Tidak tersedia publik (apply via portal ATS)]
+  📋 <i>Draf Email / Jawaban Form ("Why Us?"):</i>
+  <code>[2-3 sentence high-impact pitch]</code>
   🔗 Apply: [URL]
 
 ✈️ <b>LOWONGAN VISA SPONSOR / RELOKASI GLOBAL</b>
 - 🔥 <b>[Match Score]% MATCH — [Judul Posisi - Perusahaan]</b>
   📍 [Lokasi] | 💰 Est. Gaji: [Rentang Gaji]
-  📋 <i>Jawaban form ("Why Us?"):</i>
-  <code>[2-sentence high-impact pitch]</code>
+  📧 HR/Recruiter: [<code>email</code> atau Tidak tersedia publik (apply via portal ATS)]
+  📋 <i>Draf Email / Jawaban Form ("Why Us?"):</i>
+  <code>[2-3 sentence high-impact pitch]</code>
   🔗 Apply: [URL]
 """
 
     models_to_try = [
-        "gemini-3.8-flash",
-        "gemini-3.5-flash-lite",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
     ]
 
     for model_name in models_to_try:
@@ -501,7 +584,7 @@ def send_telegram(message: str, retries: int = 2) -> bool:
         return False
 
     token = TELEGRAM_BOT_TOKEN.strip()
-    url = "https" + "://api.telegram.org/bot" + token + "/sendMessage"
+    url = f"[https://api.telegram.org/bot](https://api.telegram.org/bot){token}/sendMessage"
     chunks = [message[i : i + 4000] for i in range(0, len(message), 4000)]
 
     all_sent = True
