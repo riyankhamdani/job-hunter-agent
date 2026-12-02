@@ -448,7 +448,11 @@ def format_jobs_raw_fallback(job_data: dict) -> str:
     lines.append("🌐 <b>LOWONGAN REMOTE GLOBAL (TAP-TO-APPLY)</b>")
     if job_data.get("REMOTE_GLOBAL"):
         for j in job_data["REMOTE_GLOBAL"]:
-            email_str = f"<code>{html.escape(j['recruiter_email'])}</code>" if j.get("recruiter_email") else "Tidak ditemukan"
+            email_str = (
+                f"<code>{html.escape(j['recruiter_email'])}</code>"
+                if j.get("recruiter_email")
+                else "Tidak ditemukan"
+            )
             lines.append(f"🔥 <b>{html.escape(j['title'])}</b>")
             lines.append(f"📧 HR/Recruiter: {email_str}")
             lines.append(f"🔗 Apply: {html.escape(j['url'])}\n")
@@ -458,7 +462,11 @@ def format_jobs_raw_fallback(job_data: dict) -> str:
     lines.append("✈️ <b>LOWONGAN VISA SPONSOR / RELOKASI GLOBAL</b>")
     if job_data.get("VISA_SPONSOR"):
         for j in job_data["VISA_SPONSOR"]:
-            email_str = f"<code>{html.escape(j['recruiter_email'])}</code>" if j.get("recruiter_email") else "Tidak ditemukan"
+            email_str = (
+                f"<code>{html.escape(j['recruiter_email'])}</code>"
+                if j.get("recruiter_email")
+                else "Tidak ditemukan"
+            )
             lines.append(f"🔥 <b>{html.escape(j['title'])}</b>")
             lines.append(f"📧 HR/Recruiter: {email_str}")
             lines.append(f"🔗 Apply: {html.escape(j['url'])}\n")
@@ -466,6 +474,29 @@ def format_jobs_raw_fallback(job_data: dict) -> str:
         lines.append("Belum ada lowongan dengan match tinggi hari ini.\n")
 
     return "\n".join(lines)
+
+
+def get_candidate_models(client) -> list[str]:
+    preferred = [
+        "gemini-3.5-flash-lite",
+        "gemini-3-flash",
+    ]
+    models_to_try = list(preferred)
+
+    try:
+        for m in client.models.list():
+            name = m.name.replace("models/", "")
+            if (
+                "gemini" in name
+                and "embedding" not in name
+                and "2.5-flash" not in name
+                and name not in models_to_try
+            ):
+                models_to_try.append(name)
+    except Exception:
+        pass
+
+    return models_to_try
 
 
 def summarize_with_gemini(job_data: dict, retries: int = 2) -> str | None:
@@ -521,7 +552,7 @@ STRICT INSTRUCTIONS:
   - 📋 <i>Draf Email / Jawaban Form ("Why Us?"):</i>
      Generate a 2-3 SENTENCE punchy, high-impact pitch in English linking Riyan's tier-1 banking OpenShift/K8s resilience (99.9% uptime) and Terraform/Ansible DRC automation (60% faster provisioning) to the target company's mission.
      ENCLOSE THIS PITCH STRICTLY INSIDE <code>...</code> TAGS so Riyan can tap to copy it in 1 second on Telegram mobile.
-  - 🔗 Apply: EXACT URL FROM DATA (Do not truncate or alter).
+- 🔗 Apply: EXACT URL FROM DATA (Do not truncate or alter).
 4. If a section has no qualifying jobs, write: "Belum ada lowongan dengan match tinggi hari ini."
 5. OUTPUT FORMAT MUST USE VALID TELEGRAM HTML ONLY (<b>, <i>, <code>). DO NOT USE MARKDOWN (** or ```). Escape any < or > inside normal text.
 
@@ -546,10 +577,7 @@ OUTPUT FORMAT TEMPLATE:
   🔗 Apply: [URL]
 """
 
-    models_to_try = [
-        "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
-    ]
+    models_to_try = get_candidate_models(client)
 
     for model_name in models_to_try:
         print(f"🔄 Mencoba model: {model_name}...")
@@ -565,17 +593,36 @@ OUTPUT FORMAT TEMPLATE:
                 err_msg = str(e)
                 print(f"⚠️ [{model_name}] attempt {attempt} failed: {err_msg[:200]}")
 
-                if "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg:
+                if any(
+                    k in err_msg.lower()
+                    for k in ["404", "not_found", "no longer available", "deprecated"]
+                ):
+                    break
+                elif "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg:
                     time.sleep(6 * attempt)
                 elif "503" in err_msg or "UNAVAILABLE" in err_msg:
                     time.sleep(4 * attempt)
-                elif "404" in err_msg or "NOT_FOUND" in err_msg:
-                    break
                 else:
                     time.sleep(2 * attempt)
 
     print("⚠️ Semua model AI gagal/padat. Mengaktifkan raw text fallback...")
     return format_jobs_raw_fallback(job_data)
+
+
+def split_telegram_chunks(message: str, max_len: int = 3800) -> list[str]:
+    """Memecah pesan panjang pada batas baris agar tag HTML tidak terpotong di tengah."""
+    chunks = []
+    current = ""
+    for line in message.splitlines(keepends=True):
+        if len(current) + len(line) > max_len:
+            if current.strip():
+                chunks.append(current.strip())
+            current = line
+        else:
+            current += line
+    if current.strip():
+        chunks.append(current.strip())
+    return chunks
 
 
 def send_telegram(message: str, retries: int = 2) -> bool:
@@ -584,15 +631,16 @@ def send_telegram(message: str, retries: int = 2) -> bool:
         return False
 
     token = TELEGRAM_BOT_TOKEN.strip()
+    chat_id = TELEGRAM_CHAT_ID.strip()
     url = f"[https://api.telegram.org/bot](https://api.telegram.org/bot){token}/sendMessage"
-    chunks = [message[i : i + 4000] for i in range(0, len(message), 4000)]
+    chunks = split_telegram_chunks(message)
 
     all_sent = True
     for chunk in chunks:
         sent = False
         for attempt in range(1, retries + 1):
             payload = {
-                "chat_id": TELEGRAM_CHAT_ID.strip(),
+                "chat_id": chat_id,
                 "text": chunk,
                 "parse_mode": "HTML",
                 "disable_web_page_preview": True,
@@ -601,6 +649,7 @@ def send_telegram(message: str, retries: int = 2) -> bool:
                 res = requests.post(url, json=payload, timeout=(10, 25))
                 if res.status_code != 200:
                     payload.pop("parse_mode", None)
+                    payload["text"] = re.sub(r"<[^>]+>", "", chunk)[:4000]
                     res = requests.post(url, json=payload, timeout=(10, 25))
                 if res.status_code == 200:
                     sent = True
