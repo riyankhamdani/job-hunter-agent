@@ -630,7 +630,9 @@ def send_telegram(message: str, retries: int = 2) -> bool:
         print("❌ Error: TELEGRAM_BOT_TOKEN atau TELEGRAM_CHAT_ID tidak ditemukan.")
         return False
 
-    token = TELEGRAM_BOT_TOKEN.strip()
+    raw_token = TELEGRAM_BOT_TOKEN.strip()
+    match = re.search(r"(\d+:[A-Za-z0-9_-]+)", raw_token)
+    token = match.group(1) if match else raw_token
     chat_id = TELEGRAM_CHAT_ID.strip()
     url = f"[https://api.telegram.org/bot](https://api.telegram.org/bot){token}/sendMessage"
     chunks = split_telegram_chunks(message)
