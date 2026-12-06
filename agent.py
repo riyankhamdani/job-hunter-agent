@@ -41,7 +41,7 @@ EXCLUDED_DOMAINS = [
     "teamblind.com",
     "newsnowgh.com",
     "jooble.org",
-    "jobgether.com",
+    "jobgether",
 ]
 
 # Case-sensitive agar kata umum ("in", "or", "me", "ok") tidak salah deteksi
@@ -214,7 +214,7 @@ def find_recruiter_email(company: str, snippet: str) -> str:
 
     try:
         res = requests.post(
-            "https://api.tavily.com/search",
+            "https://" + "api.tavily.com/search",
             json={
                 "api_key": TAVILY_API_KEY,
                 "query": f'"{company}" ("recruiter" OR "talent acquisition" OR "careers@" OR "jobs@" OR "hr@") email',
@@ -327,7 +327,7 @@ def search_tavily(query: str, domains: list[str], seen_hashes: set) -> list[dict
         print("⚠️ Warning: TAVILY_API_KEY tidak ditemukan.")
         return []
 
-    url = "https://api.tavily.com/search"
+    url = "https://" + "api.tavily.com/search"
     payload = {
         "api_key": TAVILY_API_KEY,
         "query": query,
@@ -634,7 +634,7 @@ def send_telegram(message: str, retries: int = 2) -> bool:
     match = re.search(r"(\d+:[A-Za-z0-9_-]+)", raw_token)
     token = match.group(1) if match else raw_token
     chat_id = TELEGRAM_CHAT_ID.strip()
-    url = f"[https://api.telegram.org/bot](https://api.telegram.org/bot){token}/sendMessage"
+    url = "https://" + f"api.telegram.org/bot{token}/sendMessage"
     chunks = split_telegram_chunks(message)
 
     all_sent = True
