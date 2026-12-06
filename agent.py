@@ -188,8 +188,8 @@ def extract_company_name(title: str, url: str) -> str:
     return "Hiring Team"
 
 
-def find_recruiter_email(company: str, snippet: str) -> str:
-    """Mencari alamat email rekruter/HRD dari halaman lowongan atau via Tavily."""
+def find_recruiter_email(snippet: str) -> str:
+    """Hanya mengambil alamat email valid yang tercantum langsung di halaman lowongan ATS resmi."""
     ignored_prefixes = (
         "noreply",
         "no-reply",
@@ -198,42 +198,19 @@ def find_recruiter_email(company: str, snippet: str) -> str:
         "legal",
         "support",
         "example",
+        "accessibility",
+        "accommodation",
+        "security",
+        "dpo",
+        "gdpr",
     )
 
-    # 1. Cek langsung dari teks halaman ATS
     for match in EMAIL_REGEX.findall(snippet):
         low = match.lower()
         if not any(low.startswith(p) for p in ignored_prefixes) and not low.endswith(
-            (".png", ".jpg", ".svg")
+            (".png", ".jpg", ".jpeg", ".svg", ".webp")
         ):
             return match
-
-    # 2. Cari lewat Tavily jika belum ditemukan di halaman lowongan
-    if not TAVILY_API_KEY or not company or company == "Hiring Team":
-        return ""
-
-    try:
-        res = requests.post(
-            "https://" + "api.tavily.com/search",
-            json={
-                "api_key": TAVILY_API_KEY,
-                "query": f'"{company}" ("recruiter" OR "talent acquisition" OR "careers@" OR "jobs@" OR "hr@") email',
-                "search_depth": "basic",
-                "max_results": 3,
-            },
-            timeout=(5, 12),
-        )
-        if res.status_code == 200:
-            for item in res.json().get("results", []):
-                blob = f"{item.get('title', '')} {item.get('content', '')}"
-                for match in EMAIL_REGEX.findall(blob):
-                    low = match.lower()
-                    if not any(
-                        low.startswith(p) for p in ignored_prefixes
-                    ) and not low.endswith((".png", ".jpg", ".svg")):
-                        return match
-    except Exception as e:
-        print(f"⚠️ Gagal mencari email HRD {company}: {e}")
 
     return ""
 
@@ -365,7 +342,7 @@ def search_tavily(query: str, domains: list[str], seen_hashes: set) -> list[dict
             if is_active:
                 full_context = page_text if len(page_text) > 200 else r.get("content", "")
                 company_name = extract_company_name(job_title, link)
-                recruiter_email = find_recruiter_email(company_name, full_context)
+                recruiter_email = find_recruiter_email(full_context)
                 valid_jobs.append({
                     "title": job_title,
                     "company": company_name,
@@ -451,7 +428,7 @@ def format_jobs_raw_fallback(job_data: dict) -> str:
             email_str = (
                 f"<code>{html.escape(j['recruiter_email'])}</code>"
                 if j.get("recruiter_email")
-                else "Tidak ditemukan"
+                else "Tidak tersedia publik (apply via portal ATS)"
             )
             lines.append(f"🔥 <b>{html.escape(j['title'])}</b>")
             lines.append(f"📧 HR/Recruiter: {email_str}")
@@ -465,7 +442,7 @@ def format_jobs_raw_fallback(job_data: dict) -> str:
             email_str = (
                 f"<code>{html.escape(j['recruiter_email'])}</code>"
                 if j.get("recruiter_email")
-                else "Tidak ditemukan"
+                else "Tidak tersedia publik (apply via portal ATS)"
             )
             lines.append(f"🔥 <b>{html.escape(j['title'])}</b>")
             lines.append(f"📧 HR/Recruiter: {email_str}")
@@ -548,7 +525,7 @@ STRICT INSTRUCTIONS:
 3. FOR EACH VALID ROLE:
   - Header: 🔥 <b>[Match Score]% MATCH — [Judul Posisi - Perusahaan]</b>
   - 📍 Lokasi & 💰 Estimasi Gaji wajar.
-  - 📧 HR/Recruiter Email: If `recruiter_email` is present in data, output `<code>[recruiter_email]</code>` so Riyan can 1-tap copy it. If empty, write `Tidak tersedia publik (apply via portal ATS)`.
+  - 📧 HR/Recruiter Email: If `recruiter_email` is non-empty in data, output `<code>[recruiter_email]</code>` so Riyan can 1-tap copy it. If empty, write `Tidak tersedia publik (apply via portal ATS)`.
   - 📋 <i>Draf Email / Jawaban Form ("Why Us?"):</i>
      Generate a 2-3 SENTENCE punchy, high-impact pitch in English linking Riyan's tier-1 banking OpenShift/K8s resilience (99.9% uptime) and Terraform/Ansible DRC automation (60% faster provisioning) to the target company's mission.
      ENCLOSE THIS PITCH STRICTLY INSIDE <code>...</code> TAGS so Riyan can tap to copy it in 1 second on Telegram mobile.
